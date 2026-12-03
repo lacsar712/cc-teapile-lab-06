@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""race_tp_store_06 · 两名仓管同窗抢出堆（两路并发）。
+
+对同一个渥堆批同时发两写出堆请求，核验只许一路成功：
+  * 正确（甲边硬闸+占用锁）：一成一拒，已干仓只增一条；退出码 0
+  * 复现缺陷（叠双份）：两路都 2xx 且已干仓增两条；退出码 1
+
+用法：
+  python3 scripts/race_tp_store_06 --selftest
+      自带临时库起本地服务，跑 PILE-勐海01（已达终点）并发抢占
+  python3 scripts/race_tp_store_06 --base-url http://127.0.0.1:13500 \
+      --pile-no PILE-景迈03 --store-a DS-A --store-b DS-B
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+
+# -I 隔离模式不加载 user site；依赖装在 ~/.local 时显式补回，仍不读 cwd。
+import site  # noqa: E402
+
+for _p in site.getusersitepackages(), *site.getsitepackages():
+    if _p and _p not in sys.path:
+        sys.path.append(_p)
+
+
+def _post(url: str, body: dict, token: str) -> tuple[int, dict]:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Teapile-Token": token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as e:
+        try:
+            payload = json.loads(e.read().decode("utf-8") or "{}")
+        except json.JSONDecodeError:
+            payload = {"error": e.reason}
+        return e.code, payload
+
+
+def _get(url: str, token: str) -> dict:
+    req = urllib.request.Request(url, headers={"X-Teapile-Token": token})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8") or "{}")
+
+
+def _login(base_url: str) -> str:
+    status, payload = _post(
+        base_url.rstrip("/") + "/api/login",
+        {"username": "dispatcher", "password": "teapile"},
+        "",
+    )
+    if status != 200 or not payload.get("token"):
+        raise RuntimeError(f"登录失败：{status} {payload}")
+    return str(payload["token"])
+
+
+def _dried_count(base_url: str, token: str, pile_no: str) -> int:
+    data = _get(base_url.rstrip("/") + "/api/drystores", token)
+    return sum(
+        1
+        for r in data.get("items", [])
+        if r.get("pile_no") == pile_no and r.get("status") == "已干仓"
+    )
+
+
+def run_race(base_url: str, pile_no: str, store_a: str, store_b: str) -> int:
+    token = _login(base_url)
+    before = _dried_count(base_url, token, pile_no)
+    barrier = threading.Barrier(2)
+
+    def keeper(store_no: str) -> tuple[int, dict]:
+        barrier.wait()
+        return _post(
+            base_url.rstrip("/") + "/api/drystores",
+            {"store_no": store_no, "pile_no": pile_no, "days": 7.0, "status": "已干仓"},
+            token,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        results = list(ex.map(keeper, [store_a, store_b]))
+    after = _dried_count(base_url, token, pile_no)
+
+    print(f"目标批：{pile_no}  服务：{base_url}")
+    for (code, payload), no in zip(results, [store_a, store_b]):
+        print(f"  {no}: HTTP {code} {json.dumps(payload, ensure_ascii=False)}")
+    print(f"已干仓条数：{before} -> {after}（净增 {after - before}）")
+
+    ok_count = sum(1 for code, _ in results if 200 <= code < 300)
+    if ok_count >= 2 or after - before >= 2:
+        print("结论：叠双份缺陷复现（两路都写出已干仓）")
+        return 1
+    if ok_count == 1 and after - before == 1:
+        print("结论：占用闸生效，同批只许一路成功")
+        return 0
+    print("结论：两路均被拒（若目标批未达终点属预期；已达批则需排查）")
+    return 0
+
+
+def _selftest() -> int:
+    tmp = tempfile.mkdtemp(prefix="tp_race_06_")
+    os.environ["TEAPILE_DATA"] = tmp
+    sys.path.insert(0, str(BACKEND))
+    from wsgiref.simple_server import WSGIRequestHandler, make_server
+    from socketserver import ThreadingMixIn
+    from wsgiref.simple_server import WSGIServer
+
+    from app_factory import create_app
+
+    class ThreadingServer(ThreadingMixIn, WSGIServer):
+        daemon_threads = True
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_message(self, *args):  # 静音访问日志
+            pass
+
+    # 先建应用：ensure_users + seed_data 会在临时库建表并落种子
+    app = create_app()
+
+    # 自建一条「终点已达、尚无干仓」的干净批，避免占用种子里已出堆的勐海01
+    from services import (
+        climate_svc,
+        judge_svc,
+        leaf_svc,
+        moisture_svc,
+        pile_svc,
+        turn_svc,
+    )
+
+    fresh = "PILE-RACE-干净批"
+    leaf_svc.create_item(
+        {"intake_no": "IN-RACE", "garden": "竞态山", "wet_kg": 260.0, "status": "已验收"}, "selftest"
+    )
+    pile_svc.create_item(
+        {"pile_no": fresh, "intake_no": "IN-RACE", "target_moisture": 18.0, "status": "正式渥堆"}, "selftest"
+    )
+    turn_svc.create_item(
+        {"turn_no": "TR-RACE", "pile_no": fresh, "gap_hours": 55.0, "status": "已翻"}, "selftest"
+    )
+    climate_svc.create_item(
+        {"patrol_no": "CL-RACE", "pile_no": fresh, "temp_c": 49.0, "rh_pct": 76.0, "status": "已巡"}, "selftest"
+    )
+    moisture_svc.create_item(
+        {"test_no": "MS-RACE", "pile_no": fresh, "moisture_pct": 14.0, "status": "达标"}, "selftest"
+    )
+    judge_svc.create_item(
+        {"judge_no": "JG-RACE", "pile_no": fresh, "score": 89.0, "rank": "达标出堆", "status": "已达终点"},
+        "selftest",
+    )
+
+    httpd = make_server("127.0.0.1", 0, app, ThreadingServer, QuietHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        return run_race(base, fresh, "DS-RACE-A", "DS-RACE-B")
+    finally:
+        httpd.shutdown()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="两路并发抢出堆脚本 race_tp_store_06")
+    ap.add_argument("--base-url", default="http://127.0.0.1:13500")
+    ap.add_argument("--pile-no", default="PILE-景迈03")
+    ap.add_argument("--store-a", default="DS-RACE-A")
+    ap.add_argument("--store-b", default="DS-RACE-B")
+    ap.add_argument("--selftest", action="store_true", help="起临时本地服务并跑并发")
+    args = ap.parse_args()
+    if args.selftest:
+        return _selftest()
+    return run_race(args.base_url, args.pile_no, args.store_a, args.store_b)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

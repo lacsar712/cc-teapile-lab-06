@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>渥堆发酵仓 · 出堆干仓</title>
+  <link rel="stylesheet" href="/static/css/teapile.css" />
+</head>
+<body class="tea-shell">
+  <header class="tea-top" id="tea-top"><span class="brand">渥堆发酵仓</span><a href="/leaves.html">鲜叶入仓</a><a href="/piles.html">渥堆批</a><a href="/turns.html">翻堆记录</a><a href="/climates.html">温湿巡检</a><a href="/moistures.html">水分抽检</a><a href="/judges.html">发酵终点</a><a href="/drystores.html" class="active">出堆干仓</a><a href="/blends.html">拼配封存</a><button type="button" id="btn-logout" style="margin-left:auto">退出</button></header>
+  <main class="tea-main">
+    <header class="tea-head">
+      <h1>出堆干仓</h1>
+      <p class="muted">出堆干仓；未达终点禁出堆；未干仓禁拼配</p>
+      <p id="session-banner" class="muted">加载会话…</p>
+    </header>
+    <div id="flash-bar" class="flash hidden"></div>
+    <section class="card">
+      <div class="card-head"><h2>在仓数据</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div id="data-table"></div>
+    </section>
+    <section class="card">
+      <h2>本工序写入</h2>
+      <form id="action-form" class="grid-form" data-write-only>
+        <label>干仓号<input name="store_no" type="text" required /></label>
+        <label>渥堆批号<input name="pile_no" type="text" required /></label>
+        <label>干仓天<input name="days" type="number" required /></label>
+        <label>状态<input name="status" type="text" required /></label>
+        <label>备注<input name="note" type="text" /></label>
+        <button type="submit" data-write-only>提交写入</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>工序汇总</h2>
+      <pre id="summary-box" class="mono"></pre>
+      <p id="eligible-box" class="muted">终点已达可出堆集合加载中…</p>
+      <p class="muted">主链：鲜叶入仓 → 渥堆批 → 翻堆 → 温湿巡检 → 水分抽检 → 发酵终点 → 出堆干仓 → 拼配封存</p>
+    </section>
+    <section class="card">
+      <h2>渥堆联读</h2>
+      <div class="row">
+        <label>渥堆批号<input id="cross-pile" placeholder="例如 PILE-勐海03" /></label>
+        <button type="button" id="btn-cross">联读</button>
+      </div>
+      <pre id="cross-out" class="mono"></pre>
+      <div id="readiness-box" class="muted" style="margin-top:10px"></div>
+    </section>
+    <section class="card">
+      <h2>阻断队列（只读）</h2>
+      <div id="triage-hint" class="muted">加载中…</div>
+    </section>
+  </main>
+  <script src="/static/js/common.js"></script>
+  <script src="/static/js/pages/drystores.js"></script>
+</body>
+</html>
